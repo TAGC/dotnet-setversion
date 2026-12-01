@@ -1,8 +1,18 @@
 # Builds, tests and packs dotnet-setversion on every push to master, develop
-# and release/* branches and on pull requests. Pushes to master also publish
-# the package to nuget.org using NuGet Trusted Publishing (OIDC): no API key
-# is stored anywhere. The nuget.org Trusted Publishing policy refers to this
-# file by name (build.yml), so renaming it breaks publishing.
+# and release/* branches and on pull requests, then smoke-tests the packed tool
+# in the official .NET SDK container of every targeted framework. Pushes to
+# master also publish the package to nuget.org using NuGet Trusted Publishing
+# (OIDC): no API key is stored anywhere. The nuget.org Trusted Publishing
+# policy refers to this file by name (build.yml), so renaming it breaks
+# publishing.
+#
+# The .NET SDKs to install and the smoke-test matrix are derived from
+# <TargetFrameworks> in src/dotnet-setversion/dotnet-setversion.csproj, so
+# adding a new .NET version needs no change to this file.
+#
+# workflow_dispatch lets the "Detect new .NET major" workflow start CI on the
+# pull request it opens: pushes and pull requests made with GITHUB_TOKEN do not
+# trigger workflows, but a dispatch does, and its checks show on the PR.
 
 name: Build
 
@@ -16,6 +26,7 @@ on:
     branches:
       - master
       - develop
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,19 +38,47 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      smoke-matrix: ${{ steps.frameworks.outputs.smoke-matrix }}
+      newest-sdk: ${{ steps.frameworks.outputs.newest-sdk }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0 # GitVersion needs the full history
 
+      - name: Read target frameworks
+        id: frameworks
+        shell: bash
+        run: |
+          csproj=src/dotnet-setversion/dotnet-setversion.csproj
+          tfms="$(sed -n 's:.*<TargetFrameworks>\(.*\)</TargetFrameworks>.*:\1:p' "$csproj" | head -n 1)"
+          echo "Target frameworks: $tfms"
+          sdks=""
+          for tfm in ${tfms//;/ }; do
+            if ! [[ "$tfm" =~ ^net([0-9]+)\.0$ ]]; then
+              echo "::error file=$csproj::Unexpected target framework '$tfm' (expected net<N>.0)"
+              exit 1
+            fi
+            sdks+="${BASH_REMATCH[1]}.0"$'\n'
+          done
+          if [ -z "$sdks" ]; then
+            echo "::error file=$csproj::No <TargetFrameworks> found"
+            exit 1
+          fi
+          sdks="$(printf '%s' "$sdks" | sort -V)"
+          {
+            echo "sdks<<EOF"
+            printf '%s\n' "$sdks" | sed 's/$/.x/'
+            echo "EOF"
+            echo "newest-sdk=$(printf '%s\n' "$sdks" | tail -n 1).x"
+            echo "smoke-matrix=$(printf '%s\n' "$sdks" | jq -cR '[inputs] as $s | [., $s[]] | map({tfm: ("net" + .), sdk: .})')"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: |
-            8.0.x
-            9.0.x
-            10.0.x
+          dotnet-version: ${{ steps.frameworks.outputs.sdks }}
 
       - name: Install GitVersion
         uses: gittools/actions/gitversion/setup@v4.7.2
@@ -60,7 +99,11 @@ jobs:
           if [ "$GITHUB_REF" = "refs/heads/master" ]; then
             echo "value=$MAJOR_MINOR_PATCH" >> "$GITHUB_OUTPUT"
           else
-            echo "value=$FULL_SEMVER" >> "$GITHUB_OUTPUT"
+            # Lower-cased because the .NET 8 and 9 SDKs fail to install a
+            # tool whose prerelease label has capitals (e.g. PullRequest41),
+            # which would break the smoke tests. NuGet versions are
+            # case-insensitive, so nothing else changes.
+            echo "value=${FULL_SEMVER,,}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install dotnet-setversion
@@ -88,8 +131,46 @@ jobs:
           path: src/dotnet-setversion/release/*.nupkg
           if-no-files-found: error
 
-  publish:
+  smoke:
+    name: smoke (${{ matrix.tfm }})
     needs: build
+    runs-on: ubuntu-latest
+    # The official SDK image for this framework: only the .NET <N> runtime is
+    # present, so the tool must run its own tools/net<N>.0 build.
+    container: mcr.microsoft.com/dotnet/sdk:${{ matrix.sdk }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.smoke-matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download package
+        uses: actions/download-artifact@v8
+        with:
+          name: nuget-package
+          path: package
+
+      - name: Smoke test
+        run: bash test/smoke/run.sh package "${{ matrix.tfm }}"
+
+  # One stable check name for branch protection, whatever the matrix holds.
+  smoke-passed:
+    name: Smoke tests passed
+    needs: smoke
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check smoke test results
+        env:
+          RESULT: ${{ needs.smoke.result }}
+        run: |
+          echo "smoke: $RESULT"
+          [ "$RESULT" = success ]
+
+  publish:
+    needs: [build, smoke]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
@@ -105,7 +186,38 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: ${{ needs.build.outputs.newest-sdk }}
+
+      # Fails instead of silently skipping when GitVersion.yml was not bumped
+      # and this version is already on nuget.org.
+      - name: Check version is not yet on nuget.org
+        id: version
+        shell: bash
+        run: |
+          shopt -s nullglob
+          packages=(release/dotnet-setversion.*.nupkg)
+          if [ "${#packages[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one package, found ${#packages[@]}"
+            exit 1
+          fi
+          version="${packages[0]##*/dotnet-setversion.}"
+          version="${version%.nupkg}"
+          echo "Package version: $version"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+          url="https://api.nuget.org/v3-flatcontainer/dotnet-setversion/index.json"
+          status="$(curl -sS -o versions.json -w '%{http_code}' "$url")"
+          if [ "$status" = 404 ]; then
+            echo "Package not on nuget.org yet."
+          elif [ "$status" = 200 ]; then
+            if jq -e --arg v "${version,,}" '.versions | index($v)' versions.json > /dev/null; then
+              echo "::error::dotnet-setversion $version is already on nuget.org. Bump next-version in GitVersion.yml on develop and release again."
+              exit 1
+            fi
+            echo "Version $version is new."
+          else
+            echo "::error::Unexpected HTTP $status from $url"
+            exit 1
+          fi
 
       - name: Log in to nuget.org (Trusted Publishing)
         id: login
@@ -118,4 +230,21 @@ jobs:
           dotnet nuget push "release/*.nupkg"
           --api-key "${{ steps.login.outputs.NUGET_API_KEY }}"
           --source https://api.nuget.org/v3/index.json
-          --skip-duplicate
+
+      # nuget.org validates and indexes a push before it can be installed.
+      - name: Wait for version to appear on nuget.org
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          url="https://api.nuget.org/v3-flatcontainer/dotnet-setversion/index.json"
+          for attempt in $(seq 1 90); do
+            if curl -sSf "$url?attempt=$attempt" | jq -e --arg v "${VERSION,,}" '.versions | index($v)' > /dev/null; then
+              echo "dotnet-setversion $VERSION is available on nuget.org."
+              exit 0
+            fi
+            echo "Attempt $attempt: not listed yet, waiting 20s..."
+            sleep 20
+          done
+          echo "::error::dotnet-setversion $VERSION did not appear on nuget.org within 30 minutes. Check https://www.nuget.org/packages/dotnet-setversion/$VERSION and the account's email for validation failures."
+          exit 1

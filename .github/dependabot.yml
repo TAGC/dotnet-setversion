@@ -1,0 +1,41 @@
+# Keeps NuGet packages and GitHub Actions up to date with one grouped pull
+# request per ecosystem per month, opened against develop.
+#
+# Major updates of the System.* packages are ignored on purpose: their major
+# version follows the .NET release (System.Text.Json 11.x ships with .NET 11)
+# and new majors often drop older target frameworks, which needs conditional
+# package references. The "Detect new .NET major" workflow handles that as
+# part of adding the new .NET version.
+
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      nuget:
+        patterns:
+          - "*"
+    ignore:
+      - dependency-name: "System.*"
+        update-types:
+          - version-update:semver-major
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns:
+          - "*"

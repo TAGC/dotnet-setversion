@@ -1,5 +1,5 @@
-# Builds, tests and packs dotnet-setversion on every push to master, develop
-# and release/* branches and on pull requests, then smoke-tests the packed tool
+# Builds, tests and packs dotnet-setversion on every push to master and
+# develop and on pull requests, then smoke-tests the packed tool
 # in the official .NET SDK container of every targeted framework. Releases
 # are published to nuget.org using NuGet Trusted Publishing (OIDC): no API key
 # is stored anywhere. The nuget.org Trusted Publishing policy refers to this
@@ -14,10 +14,10 @@
 # Other pushes to master publish nothing.
 #
 # Package versions:
-#   master       the manifest version (published only when a release is created)
-#   release/*    X.Y.Z-rc.<run number> when publishing a prerelease, where X.Y.Z
-#                is the branch name; X.Y.Z-release.<run number> otherwise
-#   anything else <manifest version with patch + 1>-<branch or pr<N>>.<run number>
+#   master         the manifest version (published only when a release is created)
+#   develop        <manifest version with patch + 1>-rc.<run number> when
+#                  publishing a prerelease
+#   anything else  <manifest version with patch + 1>-<branch or pr<N>>.<run number>
 #
 # The .NET SDKs to install and the smoke-test matrix are derived from
 # <TargetFrameworks> in src/dotnet-setversion/dotnet-setversion.csproj, so
@@ -28,9 +28,9 @@
 # requests made with GITHUB_TOKEN do not trigger workflows, but a dispatch
 # does, and its checks show on the PR.
 #
-# Running it by hand on a release/X.Y.Z branch with "Publish a prerelease"
-# ticked pushes X.Y.Z-rc.<run number> to nuget.org through the same publish
-# job, to prove publishing works before the release reaches master. Users
+# Running it by hand on develop with "Publish a prerelease" ticked pushes
+# <manifest version with patch + 1>-rc.<run number> to nuget.org through the
+# same publish job, to prove publishing works before the release reaches master. Users
 # don't get prereleases unless they ask for one by version or --prerelease.
 
 name: Build
@@ -40,7 +40,6 @@ on:
     branches:
       - master
       - develop
-      - 'release/**'
   pull_request:
     branches:
       - master
@@ -48,7 +47,7 @@ on:
   workflow_dispatch:
     inputs:
       publish-prerelease:
-        description: Publish a prerelease (X.Y.Z-rc.<run number>) to nuget.org. Only on release/X.Y.Z branches.
+        description: Publish a prerelease (X.Y.Z-rc.<run number>) to nuget.org. Only on develop.
         type: boolean
         default: false
 
@@ -117,39 +116,25 @@ jobs:
           fi
           echo "Last released version (release-please manifest): $released"
 
-          # GitFlow names release branches after the version, e.g. release/4.2.0.
-          branch_version=""
-          if [[ "$GITHUB_REF" == refs/heads/release/* ]]; then
-            branch_version="${GITHUB_REF#refs/heads/release/}"
-            branch_version="${branch_version#v}"
-            [[ "$branch_version" =~ $semver ]] || branch_version=""
-          fi
+          IFS=. read -r major minor patch <<< "$released"
+          next_patch="$major.$minor.$((patch + 1))"
 
           if [ "$PUBLISH_PRERELEASE" = true ]; then
-            if [[ "$GITHUB_REF" != refs/heads/release/* ]]; then
-              echo "::error::Prereleases are only published from release/* branches, not $GITHUB_REF."
+            if [ "$GITHUB_REF" != refs/heads/develop ]; then
+              echo "::error::Prereleases are only published from develop, not $GITHUB_REF."
               exit 1
             fi
-            if [ -z "$branch_version" ]; then
-              echo "::error::Cannot read a version from $GITHUB_REF; name the branch release/X.Y.Z."
-              exit 1
-            fi
-            if [ "$(printf '%s\n%s\n' "$released" "$branch_version" | sort -V | tail -n 1)" = "$released" ]; then
-              echo "::error::$branch_version is not newer than the last release, $released."
-              exit 1
-            fi
-            # The run number keeps every attempt's version unique on nuget.org.
-            version="$branch_version-rc.$GITHUB_RUN_NUMBER"
+            # Only proves publishing works, so it need not match the next
+            # release's version. It sorts above the last release, and the run
+            # number keeps every attempt's version unique on nuget.org.
+            version="$next_patch-rc.$GITHUB_RUN_NUMBER"
           elif [ "$GITHUB_REF" = refs/heads/master ]; then
             # Equals the new release when the release pull request was just merged.
             version="$released"
-          elif [ -n "$branch_version" ]; then
-            version="$branch_version-release.$GITHUB_RUN_NUMBER"
           else
             # CI-only versions, never published. Lower-cased because the .NET 8
             # and 9 SDKs fail to install a tool whose prerelease label has
             # capitals, which would break the smoke tests.
-            IFS=. read -r major minor patch <<< "$released"
             if [ -n "$PR_NUMBER" ]; then
               label="pr$PR_NUMBER"
             else
@@ -158,7 +143,7 @@ jobs:
               # SemVer forbids empty and leading-zero numeric identifiers.
               [[ "$label" =~ ^[a-z] ]] || label="ci-$label"
             fi
-            version="$major.$minor.$((patch + 1))-${label%-}.$GITHUB_RUN_NUMBER"
+            version="$next_patch-${label%-}.$GITHUB_RUN_NUMBER"
           fi
           echo "Package version: $version"
           echo "value=$version" >> "$GITHUB_OUTPUT"
@@ -295,7 +280,7 @@ jobs:
       !cancelled() && needs.build.result == 'success' && needs.smoke.result == 'success' &&
       (needs.release-please.outputs.release-created == 'true' ||
        (github.event_name == 'workflow_dispatch' && inputs.publish-prerelease &&
-        startsWith(github.ref, 'refs/heads/release/')))
+        github.ref == 'refs/heads/develop'))
     runs-on: ubuntu-latest
     permissions:
       contents: read

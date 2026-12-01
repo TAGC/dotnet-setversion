@@ -24,7 +24,7 @@ The detector needs these repository settings (**Settings** on GitHub):
 
 | Setting | Where | Why |
 | --- | --- | --- |
-| Secret `ANTHROPIC_API_KEY` (an API key from console.anthropic.com) **or** `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, uses a Claude subscription) | Secrets and variables → Actions → New repository secret | Authenticates Claude. Only one of the two is needed. |
+| Secret `CLAUDE_CODE_OAUTH_TOKEN`: run `claude setup-token` locally (signed in to your Claude subscription) and paste the token it prints | Secrets and variables → Actions → New repository secret | Authenticates Claude on your Claude subscription, so runs are not billed to an API account. `ANTHROPIC_API_KEY` is deliberately not used. The token expires after about a year; if the detector fails at **Check Claude credentials** or at the Claude step with an authentication error, create a new one and replace the secret. |
 | **Allow GitHub Actions to create and approve pull requests** (enabled as of December 2026) | Actions → General → Workflow permissions | Lets the workflow open the PR with the built-in `GITHUB_TOKEN`. |
 
 Dependabot needs no setup: it reads `.github/dependabot.yml` from the default branch (`develop`). The detector's weekly schedule likewise runs from the default branch. No other secrets are needed. The PR is pushed and opened with the workflow's own `GITHUB_TOKEN`, so the detector cannot change files under `.github/`; it does not need to, because `build.yml` derives its SDK list and smoke-test matrix from `<TargetFrameworks>`.

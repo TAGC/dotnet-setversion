@@ -1,6 +1,6 @@
 # Maintainer Standard Operating Procedure (SOP)
 
-This document is for the repository owner. It covers internal maintenance tasks and the release process using GitKraken GitFlow.
+This document is for the repository owner. It covers internal maintenance tasks and the release process.
 
 ---
 
@@ -53,46 +53,49 @@ Versions come from [release-please](https://github.com/googleapis/release-please
 
 The last released version is kept in `.release-please-manifest.json`, and `release-please-config.json` configures release-please. It runs as the `release-please` job of `.github/workflows/build.yml`, on `master` only, after the smoke tests pass.
 
-### 1. Start the Release
-- Open GitKraken and ensure you are on the updated `develop` branch.
-- Click the **GitFlow** button and select **Start Release**.
-- Enter the version release-please will pick, using the table above (e.g. `4.2.0`). The branch name only sets the version of prereleases (step 2); if you guess wrong, the release still gets release-please's version.
+Work lands on `develop` through squash-merged PRs. A release is a PR from `develop` into `master` that you merge with a merge commit; there are no release branches.
 
-### 2. Test Publishing with a Prerelease (Optional)
+### 1. Test Publishing with a Prerelease (Optional)
 Do this before a release when publishing has changed or not been used for a while. It pushes a release candidate to nuget.org through the same `publish` job, so a broken policy or package shows up before the real release.
-- Push the release branch (e.g. `release/4.2.0`) to GitHub.
-- On GitHub, open **Actions → Build → Run workflow**, choose the release branch, tick **Publish a prerelease**, and run it.
-- The package is published as `<branch version>-rc.<run number>` (e.g. `4.2.0-rc.27`); the run's **Wait until installable from nuget.org** step names it. Each run gets a new number, so you can retry. The run fails if the branch is not named `release/X.Y.Z` with a version newer than the last release.
+- On GitHub, open **Actions → Build → Run workflow**, choose `develop`, tick **Publish a prerelease**, and run it.
+- The package is published as `<last release with patch + 1>-rc.<run number>` (e.g. `4.1.1-rc.27`), whatever the next release turns out to be: it only proves publishing works. The run's **Wait until installable from nuget.org** step names it. Each run gets a new number, so you can retry.
 - Check it installs and runs:
   ```bash
-  dotnet tool install -g dotnet-setversion --version 4.2.0-rc.27
+  dotnet tool install -g dotnet-setversion --version 4.1.1-rc.27
   setversion --help
   dotnet tool uninstall -g dotnet-setversion
   ```
 - Users don't get it unless they ask for it, as `dotnet tool install` and `dotnet tool update` skip prereleases by default. To also hide it from nuget.org search, unlist it on the package's **Manage** page. nuget.org never deletes a version, so an unlisted one can still be installed by its exact number.
 
-### 3. Finish the Release
-- In GitKraken, click the **GitFlow** button and select **Finish Release**.
-- Check **Merge into master** and **Merge into develop**.
-- **Uncheck Tag the release.** release-please creates the `vX.Y.Z` tag on its own release commit; a tag from GitKraken would point at the wrong commit.
-- Click **Finish Release**, then push `master` and `develop`.
+### 2. Merge Develop into Master
+- Open a PR from `develop` into `master` (e.g. titled `chore: release`).
+- Wait for its **Build** checks to go green, then merge it with **Create a merge commit**. Do not squash: `develop` and `master` must share history, and release-please reads the individual commits. The `master` ruleset allows only merge commits, so the other buttons are greyed out.
 
-### 4. Merge the Release Pull Request
+### 3. Merge the Release Pull Request
 - The push to `master` runs **Build**. Once the smoke tests pass, release-please opens (or updates) a pull request titled `chore: release X.Y.Z` that sets the version in `.release-please-manifest.json` and adds the release notes to `CHANGELOG.md`. It also starts **Build** on that pull request.
 - Check the version and the notes. To get a different version, see [Choosing the version yourself](#choosing-the-version-yourself).
 - Merge it. That push to `master` runs **Build** again; this time release-please tags `vX.Y.Z` and creates the GitHub release, the `publish` job pushes `X.Y.Z` to nuget.org, and the `sync-develop` job merges `master` back into `develop`. Nothing is published until you merge the release pull request.
 
 ### Choosing the version yourself
-Add a `Release-As: X.Y.Z` footer to any commit that reaches `master` (for example an empty commit on `develop` before starting the release), and release-please uses that version instead.
+Add a `Release-As: X.Y.Z` footer to any commit that reaches `master` (for example in the squash-merge message of a PR into `develop`), and release-please uses that version instead.
 
 ### Releasing without a feat or fix
 When only `build:`/`ci:` commits (such as Dependabot's) have landed, release-please opens no release pull request. To release anyway, merge a commit with a `fix:` title (for example, squash-merge the Dependabot PR as `fix(deps): ...`) or use a `Release-As:` footer.
+
+### Repository Settings for Releases
+| Setting | Where | Why |
+| --- | --- | --- |
+| **Allow merge commits** and **Allow squash merging** both on | General → Pull Requests | Merge commits for `develop` → `master`; squash for everything into `develop`. |
+| Ruleset `master`: require a pull request, allowed merge method **Merge** only; repository admins may bypass | Rules → Rulesets | Stops `master` being squashed or pushed to directly. The admin bypass is for emergencies. |
+| No pull request rule on `develop` | | The `sync-develop` job pushes the release commit to `develop` directly with `GITHUB_TOKEN`. |
+
+When merging feature or Dependabot PRs into `develop`, pick **Squash and merge**: GitHub remembers the last method you used per repository.
 
 ---
 
 ## Publishing to NuGet (Trusted Publishing)
 
-Releases are published to nuget.org by the `publish` job of the GitHub Actions workflow `.github/workflows/build.yml`. It runs when release-please creates a release on `master` (i.e. after you merge the release pull request in step 4 above), and when you run the workflow by hand on a `release/*` branch to publish a prerelease (step 2). Either way it runs only after the `build` and smoke-test jobs have versioned, packed and tested the package. Other pushes to `master` publish nothing.
+Releases are published to nuget.org by the `publish` job of the GitHub Actions workflow `.github/workflows/build.yml`. It runs when release-please creates a release on `master` (i.e. after you merge the release pull request in step 3 above), and when you run the workflow by hand on `develop` to publish a prerelease (step 1). Either way it runs only after the `build` and smoke-test jobs have versioned, packed and tested the package. Other pushes to `master` publish nothing.
 
 No NuGet API key is stored anywhere. The job uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing): the `NuGet/login` action swaps a GitHub OIDC token for a temporary API key that is valid for one hour, and `dotnet nuget push` uses it. There is nothing to rotate.
 

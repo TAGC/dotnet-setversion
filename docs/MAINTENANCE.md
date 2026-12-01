@@ -37,24 +37,32 @@ GitKraken performs merges and tagging locally. You must manually push the update
 
 ---
 
-## NuGet API Key Rotation
+## Publishing to NuGet (Trusted Publishing)
 
-If an AppVeyor deployment fails with a `401 Unauthorized` or `403 Forbidden` error, the NuGet API key has likely expired. This typically needs to be done once a year.
+Releases are published to nuget.org by the `publish` job of the GitHub Actions workflow `.github/workflows/build.yml`. It runs only on pushes to `master` (i.e. after you push `master` in step 4 above), after the `build` job has versioned, packed and tested the package.
 
-### 1. Regenerate the Key
-1. Log in to [NuGet.org](https://www.nuget.org/account/apikeys).
-2. Find the key for `dotnet-setversion` and click **Regenerate**.
-3. Copy the new key immediately.
+No NuGet API key is stored anywhere. The job uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing): the `NuGet/login` action swaps a GitHub OIDC token for a temporary API key that is valid for one hour, and `dotnet nuget push` uses it. There is nothing to rotate.
 
-### 2. Secure the Key
-1. Update the entry in **1Password** with the new plain-text key.
+### The Trusted Publishing Policy
+Publishing works only while a matching policy exists on nuget.org. To view or recreate it, log in to [NuGet.org](https://www.nuget.org) as `davidfallah`, click your username, and choose **Trusted Publishing**. The policy must have:
 
-### 3. Encrypt for AppVeyor
-1. Go to the [AppVeyor Encryption Tool](https://ci.appveyor.com/tools/encrypt).
-2. Paste the plain-text API key and click **Encrypt**.
-3. Copy the resulting `secure: <string>` value.
+| Field | Value |
+| --- | --- |
+| Policy Name | `dotnet-setversion GitHub Actions` (any name works) |
+| Package Owner | `davidfallah` |
+| CI/CD Provider | GitHub Actions |
+| Repository Owner | `TAGC` |
+| Repository | `dotnet-setversion` |
+| Workflow File | `build.yml` (file name only, without `.github/workflows/`) |
+| Environment | *(leave empty)* |
+| Scopes | Push → *Push only new package versions* |
+| Glob Patterns and Packages | `dotnet-setversion` |
 
-### 4. Update Configuration
-1. Open `appveyor.yml` in the root of the repo.
-2. Replace the old `secure` string in the `deploy:` section with the new one.
-3. Commit and push: `build: update encrypted NuGet API key`.
+Notes:
+- The workflow's `NuGet/login` step passes `user: davidfallah`. If package ownership moves to another account or organisation, update both the policy owner and that `user` input.
+- Renaming `build.yml`, moving the repository, or renaming the `TAGC` owner breaks publishing until the policy is updated.
+- A new policy may show as **temporarily active for 7 days**. It becomes permanently active after the first successful publish. If it lapses before that, restart the 7-day window from the Trusted Publishing page.
+
+### If Publishing Fails
+- **`NuGet/login` fails, or the push returns `401 Unauthorized` / `403 Forbidden`:** check that the policy above exists, is active, and that its values match the repository and workflow file exactly.
+- **The push reports that the version already exists:** the job uses `--skip-duplicate`, so re-running a release is harmless. Bump `GitVersion.yml` if you meant to ship a new version.

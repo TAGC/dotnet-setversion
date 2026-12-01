@@ -24,9 +24,10 @@ The integration tests use a hardcoded example project file to verify the tool's 
 * Update the `ExampleCsprojFile` string to target the newest .NET version.
 
 ### 4. Sync the CI Environment
-Review the `appveyor.yml` file:
-* **Images:** If AppVeyor has released a newer build image that natively supports the new SDK, update the `image:` property.
-* **Workarounds:** If the new SDK is natively supported, ensure any manual installation scripts (like the `dotnet-install.ps1` workaround used for .NET 10) are removed to keep the build clean.
+Review the GitHub Actions workflow in `.github/workflows/build.yml`:
+* **SDKs:** Add the new .NET version (e.g., `11.0.x`) to the `dotnet-version` list of the `Set up .NET` step in the `build` job, so the integration tests can run against every targeted framework. If an old target was dropped, remove its entry.
+* **Publish job:** Bump the `dotnet-version` of the `publish` job to the newest SDK too.
+* **Do not rename the workflow file:** nuget.org's Trusted Publishing policy refers to it by name (see `docs/MAINTENANCE.md`).
 
 ### 5. Local Verification
 Before submitting, ensure your local environment is clean:

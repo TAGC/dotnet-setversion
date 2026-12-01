@@ -40,6 +40,7 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
 
       - name: Install GitVersion
         uses: gittools/actions/gitversion/setup@v4.7.2
@@ -105,7 +106,7 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
       - name: Log in to nuget.org (Trusted Publishing)
         id: login

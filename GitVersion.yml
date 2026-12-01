@@ -1,16 +1,17 @@
-next-version: 4.1.0
-branches:
-  main:
-    increment: None
-  release:
-    increment: None
-  feature:
-    increment: None
-  pull-request:
-    increment: None
-  hotfix:
-    increment: None
-  support:
-    increment: None
-  develop:
-    increment: None
+calculation:
+  next-version: 4.1.0
+  branches:
+    main:
+      increment: None
+    release:
+      increment: None
+    feature:
+      increment: None
+    pull-request:
+      increment: None
+    hotfix:
+      increment: None
+    support:
+      increment: None
+    develop:
+      increment: None

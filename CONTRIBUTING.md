@@ -40,7 +40,7 @@ The integration tests use a hardcoded example project file to verify the tool's 
 * **Do not rename the workflow file:** nuget.org's Trusted Publishing policy refers to it by name (see `docs/MAINTENANCE.md`).
 
 ### 5. Bump the Version
-Set `next-version` in `GitVersion.yml` to the next minor version after the latest release on [nuget.org](https://www.nuget.org/packages/dotnet-setversion) (e.g. `4.0.0` → `4.1.0`), unless `develop` already carries a higher version. GitVersion never increments the version on its own in this repository, and the release fails if the version already exists on nuget.org.
+Set `calculation.next-version` in `GitVersion.yml` to the next minor version after the latest release on [nuget.org](https://www.nuget.org/packages/dotnet-setversion) (e.g. `4.0.0` → `4.1.0`), unless `develop` already carries a higher version. GitVersion never increments the version on its own in this repository, and the release fails if the version already exists on nuget.org.
 
 ### 6. Local Verification
 Before submitting, ensure your local environment is clean:

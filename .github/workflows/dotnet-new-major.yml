@@ -271,14 +271,15 @@ jobs:
           # Adding a target framework is a minor change: next-version becomes
           # the minor after the newest stable release on nuget.org, unless
           # develop already carries a higher version.
-          current="$(sed -n 's/^next-version: *//p' GitVersion.yml | tr -d '[:space:]')"
+          # next-version sits under calculation: in GitVersion 7's nested layout.
+          current="$(sed -n 's/^[[:space:]]*next-version: *//p' GitVersion.yml | tr -d '[:space:]')"
           latest="$(curl -sSf --retry 3 https://api.nuget.org/v3-flatcontainer/dotnet-setversion/index.json \
             | jq -r '.versions[] | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' | sort -V | tail -n 1)"
           IFS=. read -r major minor _ <<< "$latest"
           candidate="$major.$((minor + 1)).0"
           next="$(printf '%s\n%s\n' "$current" "$candidate" | sort -V | tail -n 1)"
           echo "Latest stable on nuget.org: $latest; GitVersion.yml next-version: $current; new next-version: $next"
-          sed -i "s/^next-version: .*/next-version: $next/" GitVersion.yml
+          sed -i "s/^\([[:space:]]*\)next-version: .*/\1next-version: $next/" GitVersion.yml
           echo "version=$next" >> "$GITHUB_OUTPUT"
 
       - name: Commit, push and open pull request

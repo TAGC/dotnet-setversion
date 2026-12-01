@@ -1,0 +1,121 @@
+# Builds, tests and packs dotnet-setversion on every push to master, develop
+# and release/* branches and on pull requests. Pushes to master also publish
+# the package to nuget.org using NuGet Trusted Publishing (OIDC): no API key
+# is stored anywhere. The nuget.org Trusted Publishing policy refers to this
+# file by name (build.yml), so renaming it breaks publishing.
+
+name: Build
+
+on:
+  push:
+    branches:
+      - master
+      - develop
+      - 'release/**'
+  pull_request:
+    branches:
+      - master
+      - develop
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # GitVersion needs the full history
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+
+      - name: Install GitVersion
+        uses: gittools/actions/gitversion/setup@v4.7.2
+        with:
+          versionSpec: '6.x'
+
+      - name: Determine version
+        id: gitversion
+        uses: gittools/actions/gitversion/execute@v4.7.2
+
+      - name: Select package version
+        id: version
+        shell: bash
+        env:
+          MAJOR_MINOR_PATCH: ${{ steps.gitversion.outputs.majorMinorPatch }}
+          FULL_SEMVER: ${{ steps.gitversion.outputs.fullSemVer }}
+        run: |
+          if [ "$GITHUB_REF" = "refs/heads/master" ]; then
+            echo "value=$MAJOR_MINOR_PATCH" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=$FULL_SEMVER" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dotnet-setversion
+        run: dotnet tool install --global dotnet-setversion
+
+      - name: Set project version
+        working-directory: src/dotnet-setversion
+        run: setversion "${{ steps.version.outputs.value }}"
+
+      - name: Copy README into package
+        run: cp README.md src/dotnet-setversion/README.md
+
+      - name: Pack
+        working-directory: src/dotnet-setversion
+        run: dotnet pack -c Release -o release/
+
+      - name: Test
+        working-directory: test/integration
+        run: dotnet test -c Release
+
+      - name: Upload package
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuget-package
+          path: src/dotnet-setversion/release/*.nupkg
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # lets NuGet/login exchange a GitHub OIDC token for a temporary API key
+    steps:
+      - name: Download package
+        uses: actions/download-artifact@v8
+        with:
+          name: nuget-package
+          path: release
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Log in to nuget.org (Trusted Publishing)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: davidfallah
+
+      - name: Push to nuget.org
+        run: >-
+          dotnet nuget push "release/*.nupkg"
+          --api-key "${{ steps.login.outputs.NUGET_API_KEY }}"
+          --source https://api.nuget.org/v3/index.json
+          --skip-duplicate

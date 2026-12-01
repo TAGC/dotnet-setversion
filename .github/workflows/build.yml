@@ -13,6 +13,11 @@
 # workflow_dispatch lets the "Detect new .NET major" workflow start CI on the
 # pull request it opens: pushes and pull requests made with GITHUB_TOKEN do not
 # trigger workflows, but a dispatch does, and its checks show on the PR.
+#
+# Running it by hand on a release/* branch with "Publish a prerelease" ticked
+# pushes <next version>-rc.<run number> to nuget.org through the same publish
+# job, to prove publishing works before the release reaches master. Users
+# don't get prereleases unless they ask for one by version or --prerelease.
 
 name: Build
 
@@ -27,6 +32,11 @@ on:
       - master
       - develop
   workflow_dispatch:
+    inputs:
+      publish-prerelease:
+        description: Publish a prerelease (<version>-rc.<run number>) to nuget.org. Only on release/* branches.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -95,8 +105,16 @@ jobs:
         env:
           MAJOR_MINOR_PATCH: ${{ steps.gitversion.outputs.majorMinorPatch }}
           FULL_SEMVER: ${{ steps.gitversion.outputs.fullSemVer }}
+          PUBLISH_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.publish-prerelease }}
         run: |
-          if [ "$GITHUB_REF" = "refs/heads/master" ]; then
+          if [ "$PUBLISH_PRERELEASE" = true ]; then
+            if [[ "$GITHUB_REF" != refs/heads/release/* ]]; then
+              echo "::error::Prereleases are only published from release/* branches, not $GITHUB_REF."
+              exit 1
+            fi
+            # The run number keeps every attempt's version unique on nuget.org.
+            echo "value=$MAJOR_MINOR_PATCH-rc.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_REF" = "refs/heads/master" ]; then
             echo "value=$MAJOR_MINOR_PATCH" >> "$GITHUB_OUTPUT"
           else
             # Lower-cased because the .NET 8 and 9 SDKs fail to install a
@@ -171,7 +189,10 @@ jobs:
 
   publish:
     needs: [build, smoke]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish-prerelease &&
+       startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-latest
     permissions:
       contents: read

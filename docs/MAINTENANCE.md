@@ -56,7 +56,20 @@ Follow these steps to release a new version of `dotnet-setversion`.
 - Enter the version number (e.g., `4.0.0`). 
 - *Note: Since GitVersion.yml is already updated, this branch is ready for final verification.*
 
-### 3. Finish the Release
+### 3. Test Publishing with a Prerelease (Optional)
+Do this before a release when publishing has changed or not been used for a while (for example, the first release after setting up Trusted Publishing). It pushes a release candidate to nuget.org through the same `publish` job, so a broken policy or package shows up before the real release.
+- Push the release branch (e.g. `release/4.1.0`) to GitHub.
+- On GitHub, open **Actions → Build → Run workflow**, choose the release branch, tick **Publish a prerelease**, and run it.
+- The package is published as `<version>-rc.<run number>` (e.g. `4.1.0-rc.27`); the run's **Wait for version to appear on nuget.org** step names it. Each run gets a new number, so you can retry.
+- Check it installs and runs:
+  ```bash
+  dotnet tool install -g dotnet-setversion --version 4.1.0-rc.27
+  setversion --help
+  dotnet tool uninstall -g dotnet-setversion
+  ```
+- Users don't get it unless they ask for it, as `dotnet tool install` and `dotnet tool update` skip prereleases by default. To also hide it from nuget.org search, unlist it on the package's **Manage** page. nuget.org never deletes a version, so an unlisted one can still be installed by its exact number.
+
+### 4. Finish the Release
 - In GitKraken, click the **GitFlow** button and select **Finish Release**.
 - Ensure the following are checked:
   - Merge into master
@@ -64,7 +77,7 @@ Follow these steps to release a new version of `dotnet-setversion`.
   - Tag the release (e.g., `v4.0.0`)
 - Click **Finish Release**.
 
-### 4. Push to GitHub
+### 5. Push to GitHub
 GitKraken performs merges and tagging locally. You must manually push the updates:
 - Push the `master` branch.
 - Push the `develop` branch.
@@ -74,7 +87,7 @@ GitKraken performs merges and tagging locally. You must manually push the update
 
 ## Publishing to NuGet (Trusted Publishing)
 
-Releases are published to nuget.org by the `publish` job of the GitHub Actions workflow `.github/workflows/build.yml`. It runs only on pushes to `master` (i.e. after you push `master` in step 4 above), after the `build` job has versioned, packed and tested the package.
+Releases are published to nuget.org by the `publish` job of the GitHub Actions workflow `.github/workflows/build.yml`. It runs on pushes to `master` (i.e. after you push `master` in step 5 above), and when you run the workflow by hand on a `release/*` branch to publish a prerelease (step 3). Either way it runs only after the `build` and smoke-test jobs have versioned, packed and tested the package.
 
 No NuGet API key is stored anywhere. The job uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing): the `NuGet/login` action swaps a GitHub OIDC token for a temporary API key that is valid for one hour, and `dotnet nuget push` uses it. There is nothing to rotate.
 

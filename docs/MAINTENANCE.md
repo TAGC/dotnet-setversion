@@ -15,7 +15,7 @@ Each November a new .NET version ships. The update that adds it (described for c
 **Your steps:**
 1. Wait for the PR's **Build** checks to finish. They must all be green: `build`, every `smoke (net<N>.0)` leg (the packed tool installed and run in the official `mcr.microsoft.com/dotnet/sdk:<N>.0` image for each targeted framework), and **Smoke tests passed**.
 2. Review the diff and the PR description, then merge into `develop`.
-3. Release to `master` as described in [The Release Ceremony](#the-release-ceremony). Publishing fails loudly if the version is already on nuget.org or does not appear there afterwards.
+3. Release to `master` as described in [The Release Ceremony](#the-release-ceremony). Publishing fails loudly if the version is already on nuget.org or cannot be installed from there afterwards.
 
 To check the detector without waiting for Monday, run it from the repository's **Actions** tab → **Detect new .NET major** → **Run workflow**. Tick **dry-run** to only see what it finds (the run's notices say which version it picked and why it did or did not act).
 
@@ -60,7 +60,7 @@ Follow these steps to release a new version of `dotnet-setversion`.
 Do this before a release when publishing has changed or not been used for a while (for example, the first release after setting up Trusted Publishing). It pushes a release candidate to nuget.org through the same `publish` job, so a broken policy or package shows up before the real release.
 - Push the release branch (e.g. `release/4.1.0`) to GitHub.
 - On GitHub, open **Actions → Build → Run workflow**, choose the release branch, tick **Publish a prerelease**, and run it.
-- The package is published as `<version>-rc.<run number>` (e.g. `4.1.0-rc.27`); the run's **Wait for version to appear on nuget.org** step names it. Each run gets a new number, so you can retry.
+- The package is published as `<version>-rc.<run number>` (e.g. `4.1.0-rc.27`); the run's **Wait until installable from nuget.org** step names it. Each run gets a new number, so you can retry.
 - Check it installs and runs:
   ```bash
   dotnet tool install -g dotnet-setversion --version 4.1.0-rc.27
@@ -114,4 +114,4 @@ Notes:
 ### If Publishing Fails
 - **`NuGet/login` fails, or the push returns `401 Unauthorized` / `403 Forbidden`:** check that the policy above exists, is active, and that its values match the repository and workflow file exactly.
 - **`Check version is not yet on nuget.org` fails:** the version GitVersion produced is already published, almost always because `next-version` in `GitVersion.yml` was not bumped before the release. Bump it on `develop`, merge into `master` (a new release), and push. Nothing was published by the failed run.
-- **`Wait for version to appear on nuget.org` fails:** the push was accepted but the version was not listed within 30 minutes. Check the package page on nuget.org and the package owner's email for validation errors. If it shows up later, the release is fine; re-running the job would now fail at the version check, which is expected.
+- **`Wait until installable from nuget.org` fails:** the push was accepted but the version could not be installed within 30 minutes. Check the package page on nuget.org and the package owner's email for validation errors. If it shows up later, the release is fine; re-running the job would now fail at the version check, which is expected.

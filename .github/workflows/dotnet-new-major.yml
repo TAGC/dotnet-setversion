@@ -1,0 +1,347 @@
+# Watches for a new major .NET release and, when one is out that
+# dotnet-setversion does not target yet, has Claude add it and opens a pull
+# request into develop for the owner to review.
+#
+# 1. detect: reads Microsoft's release metadata and finds the newest .NET
+#    major with a GA release. It stops if src/dotnet-setversion targets it
+#    already, or if an open pull request, open issue or branch for it exists.
+# 2. add-support: runs Claude (anthropics/claude-code-action) to make the
+#    changes described in CONTRIBUTING.md, checks the result, bumps
+#    GitVersion.yml, pushes automation/dotnet-<N>-support, opens the pull
+#    request, requests the owner's review and starts the Build workflow on it.
+#    If anything fails it opens an issue instead, which also stops later runs
+#    from retrying until the issue is closed.
+#
+# Needs a repository secret ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN and
+# "Allow GitHub Actions to create and approve pull requests" enabled in the
+# repository's Actions settings. See docs/MAINTENANCE.md.
+
+name: Detect new .NET major
+
+on:
+  schedule:
+    - cron: '23 6 * * 1' # Mondays 06:23 UTC
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Only report what would be done; do not run Claude or open a pull request
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dotnet-new-major
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  RELEASES_INDEX_URL: https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json
+  CSPROJ: src/dotnet-setversion/dotnet-setversion.csproj
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      needed: ${{ steps.check.outputs.needed }}
+      major: ${{ steps.check.outputs.major }}
+      branch: ${{ steps.check.outputs.branch }}
+      eol: ${{ steps.check.outputs.eol }}
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v7
+        with:
+          ref: develop
+
+      - name: Check for an unsupported .NET major
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sSf --retry 3 "$RELEASES_INDEX_URL" -o releases-index.json
+
+          # Newest major whose support phase shows it has gone GA
+          # (previews and release candidates are "preview" / "go-live").
+          major="$(jq -r '
+            [ ."releases-index"[]
+              | select(."support-phase" == "active" or ."support-phase" == "maintenance")
+              | ."channel-version" | split(".")[0] | tonumber ]
+            | max' releases-index.json)"
+          if ! [[ "$major" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not find a GA .NET release in $RELEASES_INDEX_URL"
+            exit 1
+          fi
+          tfm="net$major.0"
+          branch="automation/dotnet-$major-support"
+          echo "Newest GA .NET major: $major ($tfm)"
+          {
+            echo "major=$major"
+            echo "branch=$branch"
+          } >> "$GITHUB_OUTPUT"
+
+          tfms="$(sed -n 's:.*<TargetFrameworks>\(.*\)</TargetFrameworks>.*:\1:p' "$CSPROJ" | head -n 1)"
+          echo "Currently targeted: $tfms"
+
+          # Targeted frameworks that Microsoft no longer supports, for the
+          # owner to decide on. They are never dropped automatically.
+          eol="$(jq -r --arg tfms "$tfms" '
+            ($tfms | split(";") | map(select(test("^net[0-9]+\\.0$")) | ltrimstr("net"))) as $targeted
+            | [ ."releases-index"[]
+                | select(."support-phase" == "eol" and (."channel-version" as $v | $targeted | index($v)))
+                | "net\(."channel-version") (end of support \(."eol-date"))" ]
+            | join(", ")' releases-index.json)"
+          echo "Out of support: ${eol:-none}"
+          echo "eol=$eol" >> "$GITHUB_OUTPUT"
+
+          needed=true
+          if [[ ";$tfms;" == *";$tfm;"* ]]; then
+            echo "::notice::$tfm is already targeted. Nothing to do."
+            needed=false
+          elif git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "::notice::Branch $branch already exists. Nothing to do."
+            needed=false
+          else
+            # Matches ".NET 11", "net11.0", "NET 11" and so on, but not ".NET 110".
+            pattern="(\\.net|net) ?$major(\\.0)?([^0-9]|\$)"
+            existing="$( {
+              gh pr list --state open --limit 200 --json url,title
+              gh issue list --state open --limit 200 --json url,title
+            } | jq -rs --arg p "$pattern" 'add | map(select(.title | test($p; "i"))) | .[].url')"
+            if [ -n "$existing" ]; then
+              echo "::notice::An open pull request or issue for .NET $major exists already: $existing"
+              needed=false
+            fi
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+          if [ "$needed" = true ]; then
+            echo "::notice::.NET $major needs adding."
+          fi
+
+  add-support:
+    needs: detect
+    if: needs.detect.outputs.needed == 'true' && !inputs.dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write # push the branch
+      pull-requests: write # open the pull request and request review
+      issues: write # report a failure
+      actions: write # start the Build workflow on the new branch
+    env:
+      MAJOR: ${{ needs.detect.outputs.major }}
+      BRANCH: ${{ needs.detect.outputs.branch }}
+      EOL: ${{ needs.detect.outputs.eol }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check Claude credentials
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "::error::Add a repository secret ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN (see docs/MAINTENANCE.md)."
+            exit 1
+          fi
+
+      - name: Checkout develop
+        uses: actions/checkout@v7
+        with:
+          ref: develop
+
+      - name: Record starting point
+        id: start
+        shell: bash
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          tfms="$(sed -n 's:.*<TargetFrameworks>\(.*\)</TargetFrameworks>.*:\1:p' "$CSPROJ" | head -n 1)"
+          echo "tfms=$tfms" >> "$GITHUB_OUTPUT"
+          {
+            echo "sdks<<EOF"
+            for tfm in ${tfms//;/ }; do echo "${tfm#net}.x"; done
+            echo "$MAJOR.0.x"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ steps.start.outputs.sdks }}
+
+      - name: Add .NET ${{ env.MAJOR }} with Claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          claude_args: >-
+            --max-turns 80
+            --allowedTools "Read,Write,Edit,MultiEdit,Glob,Grep,LS,Bash(dotnet:*),Bash(curl:*),Bash(ls:*),Bash(cat:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)"
+          prompt: |
+            You are updating the dotnet-setversion repository (${{ github.repository }}), a .NET global
+            tool, to support .NET ${{ env.MAJOR }} (target framework net${{ env.MAJOR }}.0), which is now
+            generally available. The working directory is a checkout of the `develop` branch. The .NET
+            SDKs for every framework currently targeted plus .NET ${{ env.MAJOR }} are installed.
+
+            Read CONTRIBUTING.md first and follow its "Yearly Update Workflow", with these specifics:
+
+            1. Add net${{ env.MAJOR }}.0 to <TargetFrameworks> in both
+               src/dotnet-setversion/dotnet-setversion.csproj and test/integration/integration.csproj.
+               Currently targeted: ${{ steps.start.outputs.tfms }}.
+            2. In test/integration/TestHelper.cs, make ExampleCsprojFile target net${{ env.MAJOR }}.0.
+            3. Update every PackageReference in both .csproj files to its latest stable version
+               (`dotnet list <project> package --outdated` shows them).
+            4. Never remove a target framework, even one that is out of support. If a package's newest
+               version no longer supports an older target framework, keep that framework and use
+               conditional PackageReferences instead: the new version for the frameworks it supports,
+               and the newest version that still supports the older frameworks for those. The existing
+               csproj may already do this (for example for System.Text.Json); keep that pattern.
+            5. The build must have no errors and no new warnings. Check with
+               `dotnet build -c Release` from the repository root, and run `dotnet test -c Release`
+               in test/integration; every test must pass for every target framework. Iterate until both
+               are clean. If a warning cannot be fixed, explain why in the pull request description.
+            6. Do not edit anything under .github/ (the Build workflow derives the SDKs and smoke-test
+               matrix from <TargetFrameworks> by itself), GitVersion.yml (the workflow bumps the version
+               after you finish), README.md, LICENSE.md or the docs.
+            7. Do not commit, create branches, push or open pull requests. The workflow does that.
+            8. Finally, write the pull request description to a file named PR_BODY.md in the
+               repository root (the workflow moves it out before committing). Use Markdown with:
+               a one-paragraph summary; a "Changes" list naming every file you changed and each
+               package version change (old -> new); any conditional package references you added
+               and why; the build and test results you saw; and anything the owner should check.
+               Targeted frameworks that are out of support: ${{ needs.detect.outputs.eol || 'none' }}.
+               If there are any, add a section "Out-of-support target frameworks" listing them, saying
+               they were kept and that dropping them is the owner's decision (a major version bump).
+
+      - name: Check Claude's changes
+        shell: bash
+        env:
+          START_SHA: ${{ steps.start.outputs.sha }}
+          OLD_TFMS: ${{ steps.start.outputs.tfms }}
+        run: |
+          # Fold any commits Claude made back into the working tree.
+          git reset --soft "$START_SHA"
+          git reset -q
+
+          if [ ! -s PR_BODY.md ]; then
+            echo "::error::Claude did not write PR_BODY.md"
+            exit 1
+          fi
+          mv PR_BODY.md "$RUNNER_TEMP/pr-body.md"
+
+          if git status --porcelain -- .github | grep -q .; then
+            echo "::error::Claude changed files under .github/, which this workflow cannot push:"
+            git status --porcelain -- .github
+            exit 1
+          fi
+
+          for project in "$CSPROJ" test/integration/integration.csproj; do
+            tfms="$(sed -n 's:.*<TargetFrameworks>\(.*\)</TargetFrameworks>.*:\1:p' "$project" | head -n 1)"
+            echo "$project targets: $tfms"
+            if [[ ";$tfms;" != *";net$MAJOR.0;"* ]]; then
+              echo "::error file=$project::net$MAJOR.0 was not added to <TargetFrameworks>"
+              exit 1
+            fi
+          done
+          new_tfms="$(sed -n 's:.*<TargetFrameworks>\(.*\)</TargetFrameworks>.*:\1:p' "$CSPROJ" | head -n 1)"
+          for tfm in ${OLD_TFMS//;/ }; do
+            if [[ ";$new_tfms;" != *";$tfm;"* ]]; then
+              echo "::error file=$CSPROJ::$tfm was removed from <TargetFrameworks>; target frameworks must never be dropped automatically"
+              exit 1
+            fi
+          done
+
+          if ! grep -q "net$MAJOR.0" test/integration/TestHelper.cs; then
+            echo "::error file=test/integration/TestHelper.cs::ExampleCsprojFile does not target net$MAJOR.0"
+            exit 1
+          fi
+
+          git status --short
+
+      - name: Bump GitVersion next-version
+        id: bump
+        shell: bash
+        run: |
+          # Adding a target framework is a minor change: next-version becomes
+          # the minor after the newest stable release on nuget.org, unless
+          # develop already carries a higher version.
+          current="$(sed -n 's/^next-version: *//p' GitVersion.yml | tr -d '[:space:]')"
+          latest="$(curl -sSf --retry 3 https://api.nuget.org/v3-flatcontainer/dotnet-setversion/index.json \
+            | jq -r '.versions[] | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' | sort -V | tail -n 1)"
+          IFS=. read -r major minor _ <<< "$latest"
+          candidate="$major.$((minor + 1)).0"
+          next="$(printf '%s\n%s\n' "$current" "$candidate" | sort -V | tail -n 1)"
+          echo "Latest stable on nuget.org: $latest; GitVersion.yml next-version: $current; new next-version: $next"
+          sed -i "s/^next-version: .*/next-version: $next/" GitVersion.yml
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+
+      - name: Commit, push and open pull request
+        shell: bash
+        env:
+          OWNER: ${{ github.repository_owner }}
+          NEXT_VERSION: ${{ steps.bump.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add -A
+          git commit -q -F - <<EOF
+          feat: add support for .NET $MAJOR
+
+          Adds net$MAJOR.0 to the target frameworks, updates package
+          references and bumps next-version to $NEXT_VERSION.
+
+          Generated by the "Detect new .NET major" workflow: $RUN_URL
+          EOF
+          git push origin "$BRANCH"
+
+          body="$RUNNER_TEMP/pr-body.md"
+          {
+            echo
+            echo "---"
+            echo
+            echo "Opened by the [Detect new .NET major]($RUN_URL) workflow. \`GitVersion.yml\` \`next-version\` was set to \`$NEXT_VERSION\`."
+            if [ -n "$EOL" ]; then
+              echo
+              echo "**Out of support but still targeted:** $EOL. They were kept; dropping them is your call and a major version bump."
+            fi
+            echo
+            echo "Owner checklist:"
+            echo "- [ ] The **Build** checks on this PR are green, including every \`smoke (net<N>.0)\` leg and **Smoke tests passed**"
+            echo "- [ ] Review the diff and merge into \`develop\`"
+            echo "- [ ] Release to \`master\` as described in \`docs/MAINTENANCE.md\`"
+          } >> "$body"
+
+          url="$(gh pr create --base develop --head "$BRANCH" \
+            --title "feat: add support for .NET $MAJOR" --body-file "$body")"
+          echo "Opened $url"
+          echo "::notice::Opened $url"
+          gh pr edit "$url" --add-reviewer "$OWNER" \
+            || echo "::warning::Could not request a review from $OWNER"
+
+          # Pushes made with GITHUB_TOKEN do not trigger workflows, so start
+          # the Build workflow on the branch explicitly. Its checks show on the PR.
+          gh workflow run build.yml --ref "$BRANCH"
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue create \
+            --title "Add support for .NET $MAJOR (automation failed)" \
+            --body "The [Detect new .NET major]($RUN_URL) workflow found that .NET $MAJOR is out but could not open a pull request adding it. See the run log for details. Fix the cause, or follow CONTRIBUTING.md by hand.
+
+          While this issue is open the workflow will not try again. Close it to let the next scheduled run retry, or run the workflow manually." \
+            --assignee "${{ github.repository_owner }}" \
+            || gh issue create \
+              --title "Add support for .NET $MAJOR (automation failed)" \
+              --body "The [Detect new .NET major]($RUN_URL) workflow could not open a pull request adding .NET $MAJOR. See the run log. Close this issue to let it retry."

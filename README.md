@@ -3,7 +3,7 @@
 It is based on [dotnet-gitversion](https://github.com/ah-/dotnet-gitversion), but is updated to work for the new `*.csproj` format instead of project.json, and relies on the version information being passed to it.
 
 [![NuGet](https://img.shields.io/nuget/v/dotnet-setversion.svg)](https://www.nuget.org/packages/dotnet-setversion)
-[![Build status](https://ci.appveyor.com/api/projects/status/5e4apspa6wg86t9n/branch/master?svg=true)](https://ci.appveyor.com/project/TAGC/dotnet-setversion/branch/master)
+[![Build status](https://github.com/TAGC/dotnet-setversion/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/TAGC/dotnet-setversion/actions/workflows/build.yml)
 
 ## Usage
 
@@ -61,6 +61,12 @@ Bear in mind that the JSON format does not support metadata extensions (e.g. `-b
 For each example, replace '0.1.2-beta0001' with any valid version string or, when having [GitVersion](https://github.com/GitTools/GitVersion) installed, with `$(GitVersion -ShowVariable NuGetVersionV2)` to use your current version automatically.
 
 This (or something similar) can of course be done during a continuous integration build, which is the main intention behind developing this project. This tool depends on itself for its own version management during CI builds, so you can use it as a reference.
+
+## .NET Version Not Yet Supported?
+
+A new version of .NET is typically released each November, and this project needs to be updated each time to support it.
+
+If this project does not yet support the latest release of .NET, check out the [Contribution Guide](CONTRIBUTING.md) for steps on how to submit a PR to add support.
 
 ## Migrating from 1.* to 2.*
 

@@ -27,6 +27,7 @@ bld/
 [Bb]in/
 [Oo]bj/
 [Ll]og/
+[Tt]est[Rr]esult*/
 
 # Visual Studio 2015 cache/options directory + VS Code
 .vs/

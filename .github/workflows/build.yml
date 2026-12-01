@@ -81,13 +81,13 @@ jobs:
           dotnet-version: ${{ steps.frameworks.outputs.sdks }}
 
       - name: Install GitVersion
-        uses: gittools/actions/gitversion/setup@v4.7.2
+        uses: gittools/actions/gitversion/setup@v5.0.0
         with:
           versionSpec: '6.x'
 
       - name: Determine version
         id: gitversion
-        uses: gittools/actions/gitversion/execute@v4.7.2
+        uses: gittools/actions/gitversion/execute@v5.0.0
 
       - name: Select package version
         id: version

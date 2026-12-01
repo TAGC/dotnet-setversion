@@ -252,20 +252,23 @@ jobs:
           --api-key "${{ steps.login.outputs.NUGET_API_KEY }}"
           --source https://api.nuget.org/v3/index.json
 
-      # nuget.org validates and indexes a push before it can be installed.
-      - name: Wait for version to appear on nuget.org
+      # nuget.org validates and indexes a push before it can be installed. The
+      # flat container lists a version before installs can resolve it, so wait
+      # on the registration (the index dotnet tool install reads) instead. The
+      # SemVer 2.0 hive is needed for versions like 4.1.0-rc.16.
+      - name: Wait until installable from nuget.org
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: |
-          url="https://api.nuget.org/v3-flatcontainer/dotnet-setversion/index.json"
+          url="https://api.nuget.org/v3/registration5-gz-semver2/dotnet-setversion/${VERSION,,}.json"
           for attempt in $(seq 1 90); do
-            if curl -sSf "$url?attempt=$attempt" | jq -e --arg v "${VERSION,,}" '.versions | index($v)' > /dev/null; then
-              echo "dotnet-setversion $VERSION is available on nuget.org."
+            if curl -sSf --compressed -o /dev/null "$url?attempt=$attempt"; then
+              echo "dotnet-setversion $VERSION can be installed from nuget.org."
               exit 0
             fi
-            echo "Attempt $attempt: not listed yet, waiting 20s..."
+            echo "Attempt $attempt: not installable yet, waiting 20s..."
             sleep 20
           done
-          echo "::error::dotnet-setversion $VERSION did not appear on nuget.org within 30 minutes. Check https://www.nuget.org/packages/dotnet-setversion/$VERSION and the account's email for validation failures."
+          echo "::error::dotnet-setversion $VERSION was not installable from nuget.org within 30 minutes. Check https://www.nuget.org/packages/dotnet-setversion/$VERSION and the account's email for validation failures."
           exit 1

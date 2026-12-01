@@ -44,7 +44,7 @@ Merging a Dependabot PR does not bump `GitVersion.yml`; do that yourself before 
 Follow these steps to release a new version of `dotnet-setversion`.
 
 ### 1. Maintain the Version on Develop
-`GitVersion.yml` sets every branch's `increment` to `None`, so GitVersion never bumps the version by itself: `next-version` is the version that gets released. The yearly .NET PR bumps it for you. For any other change merged into `develop`, determine if a version bump is required:
+`GitVersion.yml` sets every branch's `increment` to `None` (under `calculation:`, GitVersion 7's nested layout), so GitVersion never bumps the version by itself: `next-version` is the version that gets released. The yearly .NET PR bumps it for you. For any other change merged into `develop`, determine if a version bump is required:
 - **First merge since last release:** Always required.
 - **Escalation:** Bump from Patch to Minor if new features were added, or to Major if breaking changes (like dropping .NET versions) were introduced.
 - **Action:** Update `GitVersion.yml` on the `develop` branch immediately after merging.

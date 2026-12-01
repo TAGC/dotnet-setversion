@@ -48,11 +48,15 @@ Publishing works only while a matching policy exists on nuget.org. To view or re
 
 | Field | Value |
 | --- | --- |
-| Policy owner | `davidfallah` |
+| Policy Name | `dotnet-setversion GitHub Actions` (any name works) |
+| Package Owner | `davidfallah` |
+| CI/CD Provider | GitHub Actions |
 | Repository Owner | `TAGC` |
 | Repository | `dotnet-setversion` |
 | Workflow File | `build.yml` (file name only, without `.github/workflows/`) |
 | Environment | *(leave empty)* |
+| Scopes | Push → *Push only new package versions* |
+| Glob Patterns and Packages | `dotnet-setversion` |
 
 Notes:
 - The workflow's `NuGet/login` step passes `user: davidfallah`. If package ownership moves to another account or organisation, update both the policy owner and that `user` input.

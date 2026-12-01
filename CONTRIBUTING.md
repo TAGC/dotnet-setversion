@@ -39,8 +39,12 @@ The integration tests use a hardcoded example project file to verify the tool's 
 `.github/workflows/build.yml` reads `<TargetFrameworks>` from `src/dotnet-setversion/dotnet-setversion.csproj` and derives everything else from it: the .NET SDKs it installs, the smoke-test matrix, and the SDK used to publish. Adding the framework to the csproj is enough.
 * **Do not rename the workflow file:** nuget.org's Trusted Publishing policy refers to it by name (see `docs/MAINTENANCE.md`).
 
-### 5. Bump the Version
-Set `calculation.next-version` in `GitVersion.yml` to the next minor version after the latest release on [nuget.org](https://www.nuget.org/packages/dotnet-setversion) (e.g. `4.0.0` → `4.1.0`), unless `develop` already carries a higher version. GitVersion never increments the version on its own in this repository, and the release fails if the version already exists on nuget.org.
+### 5. Leave the Version Alone
+Do not edit `.release-please-manifest.json`, `release-please-config.json` or `CHANGELOG.md`. [release-please](https://github.com/googleapis/release-please) works out the next version from the [Conventional Commits](https://www.conventionalcommits.org/) merged since the last release, so the commit (or pull request) title is what matters:
+* `feat: add support for .NET <N>` makes the next release a **Minor** version (e.g. `4.1.0` → `4.2.0`).
+* `fix: ...` makes it a **Patch** version.
+* `feat!: ...`, or a `BREAKING CHANGE:` footer, makes it a **Major** version. Use it only when dropping a target framework, which is the owner's call.
+* `build:`, `ci:`, `docs:`, `chore:`, `test:` and `refactor:` do not trigger a release on their own.
 
 ### 6. Local Verification
 Before submitting, ensure your local environment is clean:
@@ -63,5 +67,5 @@ docker run --rm -v "$PWD:/repo:ro" mcr.microsoft.com/dotnet/sdk:10.0 bash /repo/
 ## Submitting Your Changes
 
 1. **Branching:** Create a feature branch from `develop` (e.g., `feat/dotnet-11-support`).
-2. **Pull Request:** Open your PR against the **`develop`** branch of the main repository. Include ".NET <N>" in the title, so the automation sees it and does not open a second PR for the same version.
-3. **Documentation:** In your PR description, clearly state if any older .NET versions were dropped so the maintainer can prepare the correct version bump.
+2. **Pull Request:** Open your PR against the **`develop`** branch of the main repository. Give it a Conventional Commits title such as `feat: add support for .NET <N>`: PRs are squash-merged, so the title becomes the commit release-please reads. Include ".NET <N>" in the title, so the automation sees it and does not open a second PR for the same version.
+3. **Documentation:** In your PR description, clearly state if any older .NET versions were dropped, so the maintainer can mark it as a breaking change.

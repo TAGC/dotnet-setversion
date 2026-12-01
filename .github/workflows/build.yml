@@ -1,22 +1,36 @@
-# Builds, tests and packs dotnet-setversion on every push to master, develop
-# and release/* branches and on pull requests, then smoke-tests the packed tool
-# in the official .NET SDK container of every targeted framework. Pushes to
-# master also publish the package to nuget.org using NuGet Trusted Publishing
-# (OIDC): no API key is stored anywhere. The nuget.org Trusted Publishing
-# policy refers to this file by name (build.yml), so renaming it breaks
-# publishing.
+# Builds, tests and packs dotnet-setversion on every push to master and
+# develop and on pull requests, then smoke-tests the packed tool
+# in the official .NET SDK container of every targeted framework. Releases
+# are published to nuget.org using NuGet Trusted Publishing (OIDC): no API key
+# is stored anywhere. The nuget.org Trusted Publishing policy refers to this
+# file by name (build.yml), so renaming it breaks publishing.
+#
+# Versioning is done by release-please (release-please-config.json and
+# .release-please-manifest.json). On master, once the smoke tests pass, it
+# opens or updates a release pull request whose version and CHANGELOG.md
+# entry come from the Conventional Commits since the last release (feat: is a
+# minor bump, fix: a patch, ! or BREAKING CHANGE: a major). Merging that pull
+# request tags vX.Y.Z, creates the GitHub release and publishes the package.
+# Other pushes to master publish nothing.
+#
+# Package versions:
+#   master         the manifest version (published only when a release is created)
+#   develop        <manifest version with patch + 1>-rc.<run number> when
+#                  publishing a prerelease
+#   anything else  <manifest version with patch + 1>-<branch or pr<N>>.<run number>
 #
 # The .NET SDKs to install and the smoke-test matrix are derived from
 # <TargetFrameworks> in src/dotnet-setversion/dotnet-setversion.csproj, so
 # adding a new .NET version needs no change to this file.
 #
-# workflow_dispatch lets the "Detect new .NET major" workflow start CI on the
-# pull request it opens: pushes and pull requests made with GITHUB_TOKEN do not
-# trigger workflows, but a dispatch does, and its checks show on the PR.
+# workflow_dispatch lets the "Detect new .NET major" workflow and the
+# release-please job start CI on the pull requests they open: pushes and pull
+# requests made with GITHUB_TOKEN do not trigger workflows, but a dispatch
+# does, and its checks show on the PR.
 #
-# Running it by hand on a release/* branch with "Publish a prerelease" ticked
-# pushes <next version>-rc.<run number> to nuget.org through the same publish
-# job, to prove publishing works before the release reaches master. Users
+# Running it by hand on develop with "Publish a prerelease" ticked pushes
+# <manifest version with patch + 1>-rc.<run number> to nuget.org through the
+# same publish job, to prove publishing works before the release reaches master. Users
 # don't get prereleases unless they ask for one by version or --prerelease.
 
 name: Build
@@ -26,7 +40,6 @@ on:
     branches:
       - master
       - develop
-      - 'release/**'
   pull_request:
     branches:
       - master
@@ -34,7 +47,7 @@ on:
   workflow_dispatch:
     inputs:
       publish-prerelease:
-        description: Publish a prerelease (<version>-rc.<run number>) to nuget.org. Only on release/* branches.
+        description: Publish a prerelease (X.Y.Z-rc.<run number>) to nuget.org. Only on develop.
         type: boolean
         default: false
 
@@ -54,8 +67,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          fetch-depth: 0 # GitVersion needs the full history
 
       - name: Read target frameworks
         id: frameworks
@@ -90,39 +101,52 @@ jobs:
         with:
           dotnet-version: ${{ steps.frameworks.outputs.sdks }}
 
-      - name: Install GitVersion
-        uses: gittools/actions/gitversion/setup@v5.0.0
-        with:
-          versionSpec: '7.0.x'
-
-      - name: Determine version
-        id: gitversion
-        uses: gittools/actions/gitversion/execute@v5.0.0
-
       - name: Select package version
         id: version
         shell: bash
         env:
-          MAJOR_MINOR_PATCH: ${{ steps.gitversion.outputs.majorMinorPatch }}
-          FULL_SEMVER: ${{ steps.gitversion.outputs.fullSemVer }}
           PUBLISH_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.publish-prerelease }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          released="$(jq -r '."."' .release-please-manifest.json)"
+          if ! [[ "$released" =~ $semver ]]; then
+            echo "::error file=.release-please-manifest.json::Expected an X.Y.Z version, found '$released'"
+            exit 1
+          fi
+          echo "Last released version (release-please manifest): $released"
+
+          IFS=. read -r major minor patch <<< "$released"
+          next_patch="$major.$minor.$((patch + 1))"
+
           if [ "$PUBLISH_PRERELEASE" = true ]; then
-            if [[ "$GITHUB_REF" != refs/heads/release/* ]]; then
-              echo "::error::Prereleases are only published from release/* branches, not $GITHUB_REF."
+            if [ "$GITHUB_REF" != refs/heads/develop ]; then
+              echo "::error::Prereleases are only published from develop, not $GITHUB_REF."
               exit 1
             fi
-            # The run number keeps every attempt's version unique on nuget.org.
-            echo "value=$MAJOR_MINOR_PATCH-rc.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_REF" = "refs/heads/master" ]; then
-            echo "value=$MAJOR_MINOR_PATCH" >> "$GITHUB_OUTPUT"
+            # Only proves publishing works, so it need not match the next
+            # release's version. It sorts above the last release, and the run
+            # number keeps every attempt's version unique on nuget.org.
+            version="$next_patch-rc.$GITHUB_RUN_NUMBER"
+          elif [ "$GITHUB_REF" = refs/heads/master ]; then
+            # Equals the new release when the release pull request was just merged.
+            version="$released"
           else
-            # Lower-cased because the .NET 8 and 9 SDKs fail to install a
-            # tool whose prerelease label has capitals (e.g. PullRequest41),
-            # which would break the smoke tests. NuGet versions are
-            # case-insensitive, so nothing else changes.
-            echo "value=${FULL_SEMVER,,}" >> "$GITHUB_OUTPUT"
+            # CI-only versions, never published. Lower-cased because the .NET 8
+            # and 9 SDKs fail to install a tool whose prerelease label has
+            # capitals, which would break the smoke tests.
+            if [ -n "$PR_NUMBER" ]; then
+              label="pr$PR_NUMBER"
+            else
+              label="$(printf '%s' "${GITHUB_REF#refs/heads/}" | tr '[:upper:]' '[:lower:]' \
+                | sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | cut -c 1-20 | sed -E 's/-+$//')"
+              # SemVer forbids empty and leading-zero numeric identifiers.
+              [[ "$label" =~ ^[a-z] ]] || label="ci-$label"
+            fi
+            version="$next_patch-${label%-}.$GITHUB_RUN_NUMBER"
           fi
+          echo "Package version: $version"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install dotnet-setversion
         run: dotnet tool install --global dotnet-setversion
@@ -187,12 +211,76 @@ jobs:
           echo "smoke: $RESULT"
           [ "$RESULT" = success ]
 
+  # Runs only after the smoke tests pass, so a broken package never gets a
+  # tag or GitHub release. If they fail on the commit that merged a release
+  # pull request, re-running the failed jobs creates the release then.
+  release-please:
+    needs: [build, smoke-passed]
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # tags and GitHub releases
+      pull-requests: write # the release pull request
+      issues: write # labels on the release pull request
+      actions: write # starts this workflow on the release pull request
+    outputs:
+      release-created: ${{ steps.release.outputs.release_created }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Create release or update release pull request
+        id: release
+        uses: googleapis/release-please-action@v5.0.0
+        with:
+          target-branch: master
+
+      - name: Run Build on the release pull request
+        if: steps.release.outputs.prs_created == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.release.outputs.pr }}
+        run: |
+          branch="$(jq -r '.headBranchName' <<< "$PR")"
+          echo "Release pull request branch: $branch"
+          gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
+
+  # Brings the release commit (manifest version and CHANGELOG.md) back into
+  # develop, so the owner does not have to merge master into develop by hand.
+  sync-develop:
+    needs: release-please
+    if: needs.release-please.outputs.release-created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v7
+        with:
+          ref: develop
+          fetch-depth: 0
+
+      - name: Merge master into develop
+        shell: bash
+        env:
+          VERSION: ${{ needs.release-please.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git merge --no-edit -m "chore: merge release $VERSION into develop" origin/master; then
+            git merge --abort
+            echo "::error::master does not merge cleanly into develop. Merge it by hand and push develop."
+            exit 1
+          fi
+          git push origin HEAD:develop
+
   publish:
-    needs: [build, smoke]
+    needs: [build, smoke, release-please]
+    # release-please is skipped off master, so check each result explicitly.
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish-prerelease &&
-       startsWith(github.ref, 'refs/heads/release/'))
+      !cancelled() && needs.build.result == 'success' && needs.smoke.result == 'success' &&
+      (needs.release-please.outputs.release-created == 'true' ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish-prerelease &&
+        github.ref == 'refs/heads/develop'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -209,11 +297,14 @@ jobs:
         with:
           dotnet-version: ${{ needs.build.outputs.newest-sdk }}
 
-      # Fails instead of silently skipping when GitVersion.yml was not bumped
-      # and this version is already on nuget.org.
+      # Fails instead of silently skipping when the package does not carry the
+      # version release-please just released, or that version is already on
+      # nuget.org.
       - name: Check version is not yet on nuget.org
         id: version
         shell: bash
+        env:
+          RELEASED_VERSION: ${{ needs.release-please.outputs.version }}
         run: |
           shopt -s nullglob
           packages=(release/dotnet-setversion.*.nupkg)
@@ -224,6 +315,10 @@ jobs:
           version="${packages[0]##*/dotnet-setversion.}"
           version="${version%.nupkg}"
           echo "Package version: $version"
+          if [ -n "$RELEASED_VERSION" ] && [ "$version" != "$RELEASED_VERSION" ]; then
+            echo "::error::Package version $version does not match the release release-please created, $RELEASED_VERSION."
+            exit 1
+          fi
           echo "value=$version" >> "$GITHUB_OUTPUT"
           url="https://api.nuget.org/v3-flatcontainer/dotnet-setversion/index.json"
           status="$(curl -sS -o versions.json -w '%{http_code}' "$url")"
@@ -231,7 +326,7 @@ jobs:
             echo "Package not on nuget.org yet."
           elif [ "$status" = 200 ]; then
             if jq -e --arg v "${version,,}" '.versions | index($v)' versions.json > /dev/null; then
-              echo "::error::dotnet-setversion $version is already on nuget.org. Bump next-version in GitVersion.yml on develop and release again."
+              echo "::error::dotnet-setversion $version is already on nuget.org. Check .release-please-manifest.json and the release tags on master against nuget.org."
               exit 1
             fi
             echo "Version $version is new."

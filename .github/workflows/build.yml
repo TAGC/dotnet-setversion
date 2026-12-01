@@ -99,7 +99,11 @@ jobs:
           if [ "$GITHUB_REF" = "refs/heads/master" ]; then
             echo "value=$MAJOR_MINOR_PATCH" >> "$GITHUB_OUTPUT"
           else
-            echo "value=$FULL_SEMVER" >> "$GITHUB_OUTPUT"
+            # Lower-cased because the .NET 8 and 9 SDKs fail to install a
+            # tool whose prerelease label has capitals (e.g. PullRequest41),
+            # which would break the smoke tests. NuGet versions are
+            # case-insensitive, so nothing else changes.
+            echo "value=${FULL_SEMVER,,}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install dotnet-setversion

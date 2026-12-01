@@ -9,7 +9,7 @@
     <Author>ThymineC</Author>
     <Copyright>Copyright 2018 ThymineC</Copyright>
     <Authors>ThymineC; Skulblaka</Authors>
-    <PackageLicenseUrl>https://opensource.org/licenses/MIT</PackageLicenseUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/TAGC/dotnet-setversion</PackageProjectUrl>
     <RepositoryUrl>git@github.com:TAGC/dotnet-setversion.git</RepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>

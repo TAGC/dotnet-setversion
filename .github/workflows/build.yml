@@ -229,7 +229,7 @@ jobs:
     steps:
       - name: Create release or update release pull request
         id: release
-        uses: googleapis/release-please-action@v5.0.0
+        uses: googleapis/release-please-action@v5.0.4
         with:
           target-branch: master
 
